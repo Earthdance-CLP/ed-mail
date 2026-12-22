@@ -11,6 +11,7 @@
     "component"
   ],
   "type": "module",
+  "sideEffects": false,
   "scripts": {
     "build": "rm -rf dist *.tsbuildinfo && tsc --project ./tsconfig.build.json",
     "build:codegen": "convex codegen --component-dir ./src/component && npm run build",
