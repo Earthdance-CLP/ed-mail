@@ -37,7 +37,7 @@ async function setup() {
   }
   /** Signs in to Google for a line, as the browser would. */
   const connect = async (senderKey = 'welcome', code = 'c1') => {
-    const { url } = await t.mutation(api.mailAdmin.startConnect, { auth: ADMIN, senderKey })
+    const { url } = await t.mutation(api.mailAdmin.startConnect, { auth: senderKey === 'accounts' ? OWNER : ADMIN, senderKey })
     const auth = new URL(url)
     expect(auth.searchParams.get('redirect_uri')).toBe('https://example.convex.site/google/oauth/callback')
     expect(auth.searchParams.get('scope')).toContain('gmail.send')
@@ -786,6 +786,18 @@ describe('confidential emails', () => {
     expect(await t.mutation(api.mailAdmin.saveText, { auth: OWNER, ...good })).toEqual({ subject: good.subject, body: good.body })
     await t.mutation(api.mailAdmin.sendTest, { auth: OWNER, senderKey: 'accounts', letter: { subject: 'Code', html: '<p>1</p>' } })
     await t.mutation(api.mailAdmin.resetText, { auth: OWNER, kind: 'accounts.signIn' })
+  })
+
+  test('only who the app says may connect its line to an account, by signing in or with another line’s; other lines stay every admin’s', async () => {
+    const { t, connect } = await setup()
+    await connect('welcome')
+    const share = { senderKey: 'accounts', fromKey: 'welcome' }
+    await expect(t.mutation(api.mailAdmin.startConnect, { auth: ADMIN, senderKey: 'accounts' })).rejects.toThrow('Only the owner')
+    await expect(t.mutation(api.mailAdmin.shareConnection, { auth: ADMIN, ...share })).rejects.toThrow('Only the owner')
+    const lockedFor = async (auth: { token: string }) => (await t.query(api.mailAdmin.senders, { auth })).senders.flatMap((s) => (s.locked ? [s.key] : []))
+    expect(await lockedFor(ADMIN)).toEqual(['accounts'])
+    expect(await lockedFor(OWNER)).toEqual([])
+    expect(await t.mutation(api.mailAdmin.shareConnection, { auth: OWNER, ...share })).toEqual({ account: 'welcome@example.org' })
   })
 
   test('wording that sends the code elsewhere isn’t saved, by anyone; saved before the check, the built-in goes out instead', async () => {

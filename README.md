@@ -164,8 +164,9 @@ example/src    its Admin → Email page, typechecked only
   is refused when saved. A code stands on its own in the text; a link does too, or is a link's whole
   `href`. Saved wording from before the check that breaks it isn't used: `mail.text` gives the built-in,
   and the editor says so. `requireConfidential` in `adminApi` says who may change a confidential kind's
-  wording, or send a letter as a test on a line that sends one (default: every admin); for others
-  `texts` marks the kind `locked` and the page shows no Edit.
+  wording, or, on a line that sends one, send a letter as a test or connect a Google account (its Sent
+  folder has the codes). Default: every admin. For others `texts` marks the kind and `senders` the line
+  `locked`, and the page shows no Edit and no sign-in.
 - `mail.sendNow(ctx, message)` from an action: one attempt, logged, the result returned. For test
   sends and emails with file bytes (the bytes aren't stored, so those can't be resent from the log).
 - The daily digest (`digest` in the worker; the app's cron calls it) emails the failures nobody was

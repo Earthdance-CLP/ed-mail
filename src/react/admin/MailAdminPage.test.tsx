@@ -175,3 +175,12 @@ test('leaving a letter with unsaved changes asks first', () => {
   fireEvent.click(screen.getByRole('button', { name: /All emails/ }))
   expect(screen.queryByLabelText('Subject')).toBeNull()
 })
+
+test('a line this account may not connect offers no sign-in and says why', () => {
+  const before = answers.senders
+  answers.senders = { googleReady: true, redirectUri: '', senders: [{ key: 'welcome', title: 'Emails to registrants', dailyCap: null, sender: null, locked: true }] }
+  render(<MailAdminPage api={api} auth={{}} config={config} tab="senders" onTabChange={() => {}} />)
+  expect(screen.getByText(/can’t connect this line/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Sign in with Google' })).toBeNull()
+  answers.senders = before
+})

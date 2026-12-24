@@ -21,8 +21,9 @@ export interface AdminApiOptions {
   /** Throws unless `auth` may see the log without bodies. */
   requireStaff: (ctx: GenericQueryCtx<GenericDataModel>, auth: unknown) => Promise<Who>
   /**
-   * Throws unless `auth` may change the wording of a confidential kind (KindSpec.confidential) or send
-   * a test on the line it goes out on: whoever words a sign-in email could have it hand over the code.
+   * Throws unless `auth` may change the wording of a confidential kind (KindSpec.confidential), or send
+   * a letter as a test or connect a Google account on the line it goes out on: whoever words a sign-in
+   * email could have it hand over the code, and whoever's account sends it finds the code in Sent.
    * Asked as well as requireAdmin. Default: every admin may.
    */
   requireConfidential?: (ctx: GenericQueryCtx<GenericDataModel>, auth: unknown) => Promise<Who>
@@ -37,18 +38,28 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
   const c = mail.component
   const auth = v.any()
   const kinds = mail.config.kinds as Record<string, KindSpec>
-  const requireWording = async (ctx: GenericQueryCtx<GenericDataModel>, auth: unknown, confidential: boolean) => {
+  const requireFor = async (ctx: GenericQueryCtx<GenericDataModel>, auth: unknown, confidential: boolean) => {
     const who = await o.requireAdmin(ctx, auth)
     return confidential && o.requireConfidential ? await o.requireConfidential(ctx, auth) : who
   }
+  /** Whether `auth` may touch what confidential kinds go out with. */
+  const may = (ctx: GenericQueryCtx<GenericDataModel>, auth: unknown) =>
+    requireFor(ctx, auth, true).then(
+      () => true,
+      () => false,
+    )
 
   return {
-    /** The sender lines: whether Google is set up, the redirect address to register, and each line's account. */
+    /**
+     * The sender lines: whether Google is set up, the redirect address to register, and each line's
+     * account. `locked`: this caller may not connect the line to an account.
+     */
     senders: queryGeneric({
       args: { auth },
       handler: async (ctx, a) => {
         await o.requireAdmin(ctx, a.auth)
         const rows = await ctx.runQuery(c.senders.list, {})
+        const mayConfidential = await may(ctx, a.auth)
         return {
           googleReady: mail.options.google() !== null,
           redirectUri: mail.redirectUri(),
@@ -57,6 +68,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
             title: s.title,
             dailyCap: s.dailyCap ?? null,
             sender: rows.find((r) => r.key === key) ?? null,
+            ...(mail.sendsConfidential(key) && !mayConfidential ? { locked: true } : {}),
           })),
         }
       },
@@ -65,7 +77,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
     startConnect: mutationGeneric({
       args: { auth, senderKey: v.string() },
       handler: async (ctx, a) => {
-        const who = await o.requireAdmin(ctx, a.auth)
+        const who = await requireFor(ctx, a.auth, mail.sendsConfidential(a.senderKey))
         return await mail.startConnect(ctx, a.senderKey, who.name)
       },
     }),
@@ -74,7 +86,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
     shareConnection: mutationGeneric({
       args: { auth, senderKey: v.string(), fromKey: v.string() },
       handler: async (ctx, a) => {
-        const who = await o.requireAdmin(ctx, a.auth)
+        const who = await requireFor(ctx, a.auth, mail.sendsConfidential(a.senderKey))
         return await mail.shareConnection(ctx, a.senderKey as never, a.fromKey as never, who.name)
       },
     }),
@@ -108,7 +120,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
     sendTest: mutationGeneric({
       args: { auth, senderKey: v.string(), letter: v.optional(v.object({ subject: v.string(), html: v.string() })) },
       handler: async (ctx, a) => {
-        const who = await requireWording(ctx, a.auth, !!a.letter && mail.sendsConfidential(a.senderKey))
+        const who = await requireFor(ctx, a.auth, !!a.letter && mail.sendsConfidential(a.senderKey))
         if (!who.email) throw new ConvexError('Your login has no email address to send the test to.')
         const title = mail.senderTitle(a.senderKey)
         // The letter is the editor's preview, frame and all, so safeHtml (which would drop the frame) isn't applied; it only goes to the admin's own address.
@@ -206,10 +218,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
       handler: async (ctx, a) => {
         await o.requireAdmin(ctx, a.auth)
         const saved = await ctx.runQuery(c.texts.list, {})
-        const mayConfidential = await requireWording(ctx, a.auth, true).then(
-          () => true,
-          () => false,
-        )
+        const mayConfidential = await may(ctx, a.auth)
         return Object.entries(kinds)
           .filter(([, k]) => k.text)
           .map(([kind, k]) => {
@@ -235,7 +244,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
     saveText: mutationGeneric({
       args: { auth, kind: v.string(), subject: v.string(), body: v.string() },
       handler: async (ctx, a) => {
-        const who = await requireWording(ctx, a.auth, mail.isConfidential(a.kind))
+        const who = await requireFor(ctx, a.auth, mail.isConfidential(a.kind))
         return await mail.saveText(ctx, a.kind as never, { subject: a.subject, body: a.body }, who.name)
       },
     }),
@@ -243,7 +252,7 @@ export function adminApi<C extends MailConfig>(mail: Mail<C>, o: AdminApiOptions
     resetText: mutationGeneric({
       args: { auth, kind: v.string() },
       handler: async (ctx, a) => {
-        await requireWording(ctx, a.auth, mail.isConfidential(a.kind))
+        await requireFor(ctx, a.auth, mail.isConfidential(a.kind))
         await mail.resetText(ctx, a.kind as never)
       },
     }),
