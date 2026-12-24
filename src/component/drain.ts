@@ -56,7 +56,12 @@ export const claim = mutation({
         .query('bodies')
         .withIndex('by_message', (q) => q.eq('messageId', m._id))
         .unique()
-      out.push({ message: view({ ...m, status: 'sending', attempts: m.attempts + 1 }), html: body?.html ?? '', text: body?.text ?? '', guard: m.guard ?? null })
+      out.push({
+        message: { ...view({ ...m, status: 'sending', attempts: m.attempts + 1 }), subject: body?.subject ?? m.subject },
+        html: body?.html ?? '',
+        text: body?.text ?? '',
+        guard: m.guard ?? null,
+      })
     }
     return { state: 'claimed' as const, messages: out }
   },

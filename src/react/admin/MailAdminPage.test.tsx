@@ -106,6 +106,28 @@ test('for admins the detail shows the body, and a rebuild kind points to where i
   expect(asked).toContain('settings')
 })
 
+test('a confidential email’s dialog says its content isn’t kept, and asks for no body, even for admins', () => {
+  const secret = defineMailConfig({ senders: config.senders, kinds: { 'demo.offer': { sender: 'welcome', title: 'Offer', when: 'When approved.', confidential: true } } })
+  render(<MailAdminPage api={api} auth={{}} config={secret} tab="log" onTabChange={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: /Your offer, Ana/ }))
+  expect(screen.getByText(/content aren’t kept for anyone to see/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Resend/ })).toBeNull()
+  expect(asked).not.toContain('message')
+})
+
+test('wording this account may not change has no Edit button, and its address opens no editor', () => {
+  const texts = answers.texts
+  answers.texts = (texts as object[]).map((t) => ({ ...t, locked: true }))
+  render(<MailAdminPage api={api} auth={{}} config={config} tab="emails" onTabChange={() => {}} />)
+  expect(screen.getByText('Your account can’t change it')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Edit/ })).toBeNull()
+  cleanup()
+  render(<MailAdminPage api={api} auth={{}} config={config} tab="emails" onTabChange={() => {}} editKind="demo.offer" />)
+  expect(screen.getByText(/can’t change the wording of this email/)).toBeTruthy()
+  expect(screen.queryByLabelText('Subject')).toBeNull()
+  answers.texts = texts
+})
+
 test('the tab is the app’s: choosing one asks it to change; an editable email opens its editor', () => {
   const onTabChange = vi.fn()
   render(<MailAdminPage api={api} auth={{}} config={config} tab="emails" onTabChange={onTabChange} />)
@@ -152,4 +174,13 @@ test('leaving a letter with unsaved changes asks first', () => {
   confirm.mockReturnValue(true)
   fireEvent.click(screen.getByRole('button', { name: /All emails/ }))
   expect(screen.queryByLabelText('Subject')).toBeNull()
+})
+
+test('a line this account may not connect offers no sign-in and says why', () => {
+  const before = answers.senders
+  answers.senders = { googleReady: true, redirectUri: '', senders: [{ key: 'welcome', title: 'Emails to registrants', dailyCap: null, sender: null, locked: true }] }
+  render(<MailAdminPage api={api} auth={{}} config={config} tab="senders" onTabChange={() => {}} />)
+  expect(screen.getByText(/can’t connect this line/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Sign in with Google' })).toBeNull()
+  answers.senders = before
 })

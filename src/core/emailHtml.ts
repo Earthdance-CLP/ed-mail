@@ -94,7 +94,8 @@ export function emailDocument(html: string): string {
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
-const decode = (s: string) =>
+/** Text from HTML with its entities as the characters they stand for; ones it doesn't know are left. */
+export const decodeEntities = (s: string) =>
   s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (whole, name: string) => {
     if (name[0] === '#') {
       const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : Number(name.slice(1))
@@ -105,7 +106,7 @@ const decode = (s: string) =>
 
 /** The body HTML as plain text: paragraphs as blank-line breaks, list items as "- ", links as "text (address)". */
 export function htmlToText(html: string): string {
-  return decode(
+  return decodeEntities(
     html
       .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, '')
       .replace(/<!--[\s\S]*?-->/g, '')

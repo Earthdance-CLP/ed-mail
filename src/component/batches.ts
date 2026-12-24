@@ -3,7 +3,7 @@
 // then to its new outcome, and a resend moves the count from the original to the copy, so a
 // thousand-address blast always adds up to its total however often its failures are retried.
 import { v } from 'convex/values'
-import type { Doc } from './_generated/dataModel.js'
+import type { Doc, Id } from './_generated/dataModel.js'
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js'
 
 type Status = Doc<'messages'>['status']
@@ -26,6 +26,17 @@ export const batchDoc = (ctx: QueryCtx, key: string) =>
     .withIndex('by_key', (q) => q.eq('key', key))
     .unique()
 
+/** A confidential message whose content nobody may read (unlike one a local backend keeps). */
+export const hidden = (m: Pick<Doc<'messages'>, 'confidential'>) => !!m.confidential && !m.confidential.keep
+
+export async function dropBody(ctx: MutationCtx, messageId: Id<'messages'>) {
+  const body = await ctx.db
+    .query('bodies')
+    .withIndex('by_message', (q) => q.eq('messageId', messageId))
+    .unique()
+  if (body) await ctx.db.delete(body._id)
+}
+
 /** Adds to a batch's counts, making its row on first use. */
 export async function addCounts(ctx: MutationCtx, key: string, delta: Partial<Counts>) {
   const row = await batchDoc(ctx, key)
@@ -38,6 +49,7 @@ export async function addCounts(ctx: MutationCtx, key: string, delta: Partial<Co
 /** Changes a message; when its status changes bucket, its batch's counts follow. A superseded original no longer counts. */
 export async function patchMessage(ctx: MutationCtx, m: Doc<'messages'>, patch: MessagePatch) {
   await ctx.db.patch(m._id, patch)
+  if (hidden(m) && patch.status && bucketOf(patch.status) !== 'queued') await dropBody(ctx, m._id)
   if (!m.batch || m.superseded || !patch.status) return
   const from = bucketOf(m.status)
   const to = bucketOf(patch.status)

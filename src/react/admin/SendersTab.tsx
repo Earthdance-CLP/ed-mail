@@ -119,25 +119,28 @@ function SenderRow<C extends MailConfig>({ api, auth, config, line, others, goog
               <RefreshCw /> Retry failed emails
             </Button>
           )}
-          {shareable.map((other) => (
-            <Button
-              key={other.key}
-              variant="outline"
-              disabled={saver.busy}
-              title={`Send from the account ${other.title} uses, without signing in again. Each line keeps its own queue; the account's daily count is shared.`}
-              onClick={() =>
-                act(async () => {
-                  const { account } = await shareConnection({ auth, senderKey: line.key, fromKey: other.key })
-                  return `This line now sends from ${account}.`
-                })
-              }
-            >
-              Use {other.sender!.account}
+          {!line.locked &&
+            shareable.map((other) => (
+              <Button
+                key={other.key}
+                variant="outline"
+                disabled={saver.busy}
+                title={`Send from the account ${other.title} uses, without signing in again. Each line keeps its own queue; the account's daily count is shared.`}
+                onClick={() =>
+                  act(async () => {
+                    const { account } = await shareConnection({ auth, senderKey: line.key, fromKey: other.key })
+                    return `This line now sends from ${account}.`
+                  })
+                }
+              >
+                Use {other.sender!.account}
+              </Button>
+            ))}
+          {!line.locked && (
+            <Button variant={sender ? 'outline' : 'default'} disabled={!googleReady || saver.busy} onClick={() => void signIn()}>
+              {sender ? 'Use another account' : 'Sign in with Google'}
             </Button>
-          ))}
-          <Button variant={sender ? 'outline' : 'default'} disabled={!googleReady || saver.busy} onClick={() => void signIn()}>
-            {sender ? 'Use another account' : 'Sign in with Google'}
-          </Button>
+          )}
           {sender && (
             <ConfirmButton confirmLabel="Stop sending this kind of email" disabled={saver.busy} onConfirm={() => saver.save(() => disconnect({ auth, senderKey: line.key }))}>
               Disconnect
@@ -145,6 +148,7 @@ function SenderRow<C extends MailConfig>({ api, auth, config, line, others, goog
           )}
         </div>
       </div>
+      {line.locked && <p className="text-sm text-muted-foreground">Your account can’t connect this line to a Google account: it sends confidential emails.</p>}
       {done && <p className="text-sm text-primary">{done}</p>}
       <ErrorNote error={saver.error} />
       {sender?.lastError && <ErrorNote error={`Last failure (${dateTime(sender.lastErrorAt ?? 0)}): ${sender.lastError}`} />}
