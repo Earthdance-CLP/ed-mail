@@ -86,6 +86,12 @@ export default defineSchema({
     batch: v.optional(v.string()),
     /** A batch message that was resent: its copy is counted instead. */
     superseded: v.optional(v.boolean()),
+    /**
+     * Its content isn't for the log (core/config.ts): `subject` is the kind's title, and the real one
+     * is with the body, which no query returns and which goes once the outcome is final. `keep` (a
+     * local backend's sign-in codes) leaves the body there and readable.
+     */
+    confidential: v.optional(v.object({ keep: v.boolean() })),
     /** Queueing another message with the same chain cancels this one while it is still queued. */
     chain: v.optional(v.string()),
     /** Files the app attaches by name when sending (e.g. 'orientation'). */
@@ -119,6 +125,8 @@ export default defineSchema({
 
   bodies: defineTable({
     messageId: v.id('messages'),
+    /** A confidential email's real subject; other emails' is on the message. */
+    subject: v.optional(v.string()),
     html: v.string(),
     text: v.string(),
   }).index('by_message', ['messageId']),

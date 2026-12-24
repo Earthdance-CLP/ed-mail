@@ -1,6 +1,7 @@
 // One email from the log: who, what, when, what happened. For admins (showBodies) also the body as
 // it went out, and Resend: the stored copy for plain emails, or for emails made afresh each time
 // (a link that can expire, a status that can change) the app's link to the thing it belongs to.
+// A confidential email (a sign-in code) has neither, for anyone.
 import { useMutation, useQuery } from 'convex/react'
 import { Send } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -56,8 +57,11 @@ export function MessageDialog<C extends MailConfig>({
             </div>
           ))}
         </dl>
-        {showBodies && <Resend api={api} auth={auth} config={config} message={m} rebuild={spec?.resend === 'rebuild'} link={link} />}
-        {showBodies && <Body api={api} auth={auth} config={config} id={m.id} />}
+        {spec?.confidential && (
+          <p className="text-sm text-muted-foreground">This email is confidential: its subject and content aren’t kept for anyone to see, and it can’t be sent again from here.</p>
+        )}
+        {showBodies && !spec?.confidential && <Resend api={api} auth={auth} config={config} message={m} rebuild={spec?.resend === 'rebuild'} link={link} />}
+        {showBodies && !spec?.confidential && <Body api={api} auth={auth} config={config} id={m.id} />}
       </div>
     </Dialog>
   )

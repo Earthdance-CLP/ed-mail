@@ -222,6 +222,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           by?: string;
           cc?: Array<string>;
           chain?: string;
+          confidential?: { keep: boolean; title: string };
           guard?: { context?: any; handle: string };
           html: string;
           kind: string;
@@ -257,6 +258,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             by?: string;
             cc?: Array<string>;
             chain?: string;
+            confidential?: { keep: boolean; title: string };
             guard?: { context?: any; handle: string };
             html: string;
             kind: string;
@@ -448,7 +450,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       retryFailed: FunctionReference<
         "mutation",
         "internal",
-        { now: number; senderKey: string; since: number },
+        {
+          exceptKinds?: Array<string>;
+          now: number;
+          senderKey: string;
+          since: number;
+        },
         { count: number; drain: { at: number; leaseId: string } | null },
         Name
       >;
@@ -498,6 +505,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           by?: string;
           cc?: Array<string>;
           chain?: string;
+          confidential?: { keep: boolean; title: string };
           files?: Array<{
             contentType: string;
             filename: string;

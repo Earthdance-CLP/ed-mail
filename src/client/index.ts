@@ -10,6 +10,7 @@ import { ConvexError, v, type Infer } from 'convex/values'
 import type { FunctionArgs, FunctionReturnType, Scheduler } from 'convex/server'
 import type { ComponentApi } from '../component/_generated/component.js'
 import { type BuiltInKind, type MailConfig, type SenderSpec, textProblem } from '../core/config.js'
+import { secretProblem } from '../core/secrets.js'
 import { nextUtcDay } from '../core/quota.js'
 import { emailShell, htmlToText } from '../core/emailHtml.js'
 import { GMAIL_SEND_SCOPE, GoogleError, type GoogleClient, MissingScopeError, accessToken, authUrl, exchangeCode, gmailSend, revoke } from '../core/google.js'
@@ -103,6 +104,12 @@ export interface MailOptions<C extends MailConfig> {
   attachments?: Record<string, (ctx: RunQueryCtx) => Promise<MimeAttachment | null>>
   /** A link to the log, for the failure report. */
   logUrl?: () => string | undefined
+  /**
+   * True on a local backend only: confidential emails (KindSpec.confidential) keep their body in the
+   * component's tables, so a developer or an end-to-end test can read the code. The admin api doesn't
+   * show it there either. Tie it to something production can't have, such as a localhost address.
+   */
+  keepConfidential?: () => boolean
   /** Pause between two sends from one account. Gmail allows roughly 150 a minute. */
   pauseMs?: number
   /** For tests: how to wait. */
@@ -270,6 +277,28 @@ export class Mail<C extends MailConfig> {
     return (this.config.senders as Record<string, { title: string }>)[key]?.title ?? key
   }
 
+  /** The kinds whose emails nobody may read in the log. */
+  private confidentialKinds(): string[] {
+    return Object.entries(this.config.kinds as Record<string, { confidential?: boolean }>).flatMap(([kind, k]) => (k.confidential ? [kind] : []))
+  }
+
+  /** Whether a line sends a confidential kind: what goes out on it needs that kind's check. */
+  sendsConfidential(senderKey: string): boolean {
+    return this.confidentialKinds().some((kind) => this.kindSpec(kind).sender === senderKey)
+  }
+
+  isConfidential(kind: string): boolean {
+    return this.confidentialKinds().includes(kind)
+  }
+
+  /**
+   * A log row as anyone may see it. A confidential email's row never held its subject, but one logged
+   * before its kind was marked confidential does. Read the log through this class, not the component.
+   */
+  private shown<M extends { kind: string; subject: string }>(m: M): M {
+    return this.isConfidential(m.kind) ? { ...m, subject: this.kindSpec(m.kind).title } : m
+  }
+
   private kindSpec(kind: string) {
     const spec = (this.config.kinds as Record<string, C['kinds'][keyof C['kinds']]>)[kind]
     if (!spec) throw new ConvexError(`Unknown mail kind ${kind}.`)
@@ -301,6 +330,7 @@ export class Mail<C extends MailConfig> {
       subject: msg.subject.replace(/\s+/g, ' ').trim(),
       html,
       text,
+      confidential: spec.confidential ? { title: spec.title, keep: this.options.keepConfidential?.() ?? false } : undefined,
       ref: msg.ref,
       scope: msg.scope,
       chain: msg.chain,
@@ -403,7 +433,25 @@ export class Mail<C extends MailConfig> {
 
   /** The latest email about this thing (optionally of one kind), for a status badge. */
   async statusFor(ctx: RunQueryCtx, ref: { type: string; id: string }, kind?: KindOf<C>) {
-    return await ctx.runQuery(this.component.messages.statusFor, { ref, kind })
+    const m = await ctx.runQuery(this.component.messages.statusFor, { ref, kind })
+    return m && this.shown(m)
+  }
+
+  /** A page of the log, newest first, without bodies. */
+  async list(ctx: RunQueryCtx, args: FunctionArgs<ComponentApi['messages']['list']>) {
+    const page = await ctx.runQuery(this.component.messages.list, args)
+    return { ...page, page: page.page.map((m) => this.shown(m)) }
+  }
+
+  /** The log searched by recipient, best matches first, without bodies. */
+  async search(ctx: RunQueryCtx, args: FunctionArgs<ComponentApi['messages']['search']>) {
+    return (await ctx.runQuery(this.component.messages.search, args)).map((m) => this.shown(m))
+  }
+
+  /** One email with its body, for admins; a confidential one's body is empty, whoever asks. */
+  async message(ctx: RunQueryCtx, id: string) {
+    const found = await ctx.runQuery(this.component.messages.getWithBody, { id })
+    return found && (this.isConfidential(found.message.kind) ? { message: this.shown(found.message), html: '', text: '' } : found)
   }
 
   /** Whether email for this sender can go out: Google is set up and an account is connected. */
@@ -417,19 +465,23 @@ export class Mail<C extends MailConfig> {
     return await ctx.runQuery(this.component.senders.address, { key: senderKey })
   }
 
-  /** The wording for a kind: the saved one, else the built-in. */
+  /**
+   * The wording for a kind: the saved one, else the built-in. Saved wording that would send a secret
+   * placeholder to another address (saved before that was checked) is passed over for the built-in.
+   */
   async text(ctx: RunQueryCtx, kind: KindOf<C>): Promise<{ subject: string; body: string; custom: boolean }> {
     const spec = this.kindSpec(kind).text
     if (!spec) throw new ConvexError(`${this.kindSpec(kind).title} has no wording.`)
     const saved = await ctx.runQuery(this.component.texts.get, { key: kind })
-    return saved ? { subject: saved.subject, body: saved.body, custom: true } : { ...spec.builtIn, custom: false }
+    return saved && !secretProblem(spec, saved) ? { subject: saved.subject, body: saved.body, custom: true } : { ...spec.builtIn, custom: false }
   }
 
   /** Saves wording for a kind: cleaned (safeHtml) and checked against the kind's placeholders first. Returns it as stored. */
   async saveText(ctx: RunMutationCtx, kind: KindOf<C>, t: { subject: string; body: string }, by?: string): Promise<{ subject: string; body: string }> {
     const spec = this.kindSpec(kind)
     const clean = { subject: spec.email === false ? '' : t.subject.replace(/\s+/g, ' ').trim(), body: safeHtml(t.body.trim()) }
-    const problem = textProblem(spec, clean)
+    // Also as typed: cleaning would drop a style with the code in it without a word.
+    const problem = (spec.text && secretProblem(spec.text, t)) ?? textProblem(spec, clean)
     if (problem) throw new ConvexError(problem)
     await ctx.runMutation(this.component.texts.save, { key: kind, ...clean, by, now: Date.now() })
     return clean
@@ -454,16 +506,17 @@ export class Mail<C extends MailConfig> {
 
   /** Queues again the emails from a sender that failed in the last week (after it was connected or repaired). */
   async retryFailed(ctx: EnqueueCtx, senderKey: SenderOf<C>): Promise<number> {
-    const res = await ctx.runMutation(this.component.messages.retryFailed, { senderKey, since: Date.now() - RETRY_WINDOW_MS, now: Date.now() })
+    const res = await ctx.runMutation(this.component.messages.retryFailed, { senderKey, since: Date.now() - RETRY_WINDOW_MS, exceptKinds: this.confidentialKinds(), now: Date.now() })
     if (res.drain) await ctx.scheduler.runAt(res.drain.at, this.options.worker.drain, { senderKey, leaseId: res.drain.leaseId })
     return res.count
   }
 
-  /** Queues the stored copy of an email again. Only for kinds that resend 'stored'. */
+  /** Queues the stored copy of an email again. Only for kinds that resend 'stored' and aren't confidential. */
   async resend(ctx: EnqueueCtx, messageId: string, by?: string): Promise<string> {
     const m = await ctx.runQuery(this.component.messages.get, { id: messageId })
     if (!m) throw new ConvexError('That email is no longer in the log.')
     const spec = (this.config.kinds as Record<string, { resend?: string; title: string }>)[m.kind]
+    if (this.isConfidential(m.kind)) throw new ConvexError(`${spec.title} is confidential: its content isn’t kept, so it can’t be sent again from here.`)
     if (spec?.resend === 'rebuild') throw new ConvexError(`${spec.title} is made afresh each time: send it again from where it belongs.`)
     const res = await ctx.runMutation(this.component.messages.resend, { id: messageId, by, senderTitle: this.senderTitle(m.senderKey), now: Date.now() })
     await this.afterQueued(ctx, m.senderKey, res)
@@ -659,7 +712,7 @@ export class Mail<C extends MailConfig> {
   async digest(ctx: RunActionCtx): Promise<{ sent: number } | null> {
     const { digestTo } = await ctx.runQuery(this.component.settings.get, {})
     if (!digestTo) return null
-    const failures = await ctx.runQuery(this.component.maintenance.unreported, { limit: 200 })
+    const failures = (await ctx.runQuery(this.component.maintenance.unreported, { limit: 200 })).map((m) => this.shown(m))
     if (!failures.length) return null
     const senders = await ctx.runQuery(this.component.senders.list, {})
     const preferred = senders.find((s) => s.key === this.config.digestSender)

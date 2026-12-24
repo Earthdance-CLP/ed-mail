@@ -42,6 +42,7 @@ export function LetterEditor<C extends MailConfig>(props: LetterEditorProps<C>) 
   if (texts === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>
   const row = texts.find((t) => t.kind === kind)
   if (!spec || !row) return <ErrorNote error={`${spec?.title ?? kind} has no wording to change.`} />
+  if (row.locked) return <Note>Your account can’t change the wording of this email ({spec.title}).</Note>
   const line = senders?.senders.find((s) => s.key === spec.sender)
   return <LetterForm {...props} spec={spec} row={row} line={line} googleReady={senders?.googleReady ?? true} />
 }
@@ -113,6 +114,7 @@ function LetterForm<C extends MailConfig>({
 
   return (
     <div className="space-y-4 text-sm">
+      {row.unused && <Note tone="warn">The saved wording isn’t used; the built-in wording goes out instead. {row.unused}</Note>}
       {notice && !f.dirty && <Note>{notice}</Note>}
       <div className="grid gap-5 xl:grid-cols-2 [&>*]:min-w-0">
         <div className="space-y-3">

@@ -4,6 +4,7 @@ import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 import { defineTestApp } from 'convex-test'
 import { defineMailConfig } from '../core/config.js'
+import { renderText } from '../core/render.js'
 import { AttachmentSkipped, Mail, type MailOptions, guardArgs, settledArgs } from '../client/index.js'
 import mailTest from '../test.js'
 
@@ -11,6 +12,22 @@ export const config = defineMailConfig({
   senders: { accounts: { title: 'Account emails' }, welcome: { title: 'Emails to registrants' }, bulk: { title: 'Newsletters', dailyCap: 2 } },
   kinds: {
     'news.letter': { sender: 'bulk', title: 'Newsletter', when: 'When an admin sends one.' },
+    'accounts.signIn': {
+      sender: 'accounts',
+      title: 'Sign-in email',
+      when: 'When someone asks to sign in.',
+      confidential: true,
+      text: {
+        builtIn: { subject: 'Your code: {code}', body: '<p>Your code: <strong>{code}</strong></p><p><a href="{sign_in_link}">Sign in</a></p>' },
+        placeholders: [
+          { key: 'name', label: 'Their name' },
+          { key: 'code', label: 'The code', secret: 'code' },
+          { key: 'sign_in_link', label: 'The link', secret: 'link' },
+        ],
+        required: ['code'],
+        sample: { name: 'Ana', code: '123456', sign_in_link: 'https://app.example.org/login?signin=example' },
+      },
+    },
     'accounts.verify': { sender: 'accounts', title: 'Confirm your email', when: 'On sign-up.' },
     'demo.offer': {
       sender: 'welcome',
@@ -45,6 +62,7 @@ export const app = defineTestApp({
   components: { mail: mailTest },
 })
 
+export const local = { keepConfidential: false }
 export const slept: number[] = []
 export const scopeMissing: { token: string; email: string | null }[] = []
 const worker = {} as MailOptions<typeof config>['worker']
@@ -70,22 +88,28 @@ export const mail: Mail<typeof config> = new Mail(app.components.mail, {
   },
   logUrl: () => 'https://app.example.org/admin/email?tab=log',
   sleep: async (ms) => void slept.push(ms),
+  keepConfidential: () => local.keepConfidential,
 })
 
 const admin = { name: 'Admin', email: 'admin@example.org' }
 const check = async (_ctx: unknown, auth: unknown) => {
-  if ((auth as { token?: string })?.token !== 'admin') throw new Error('Not allowed')
+  const token = (auth as { token?: string })?.token
+  if (token !== 'admin' && token !== 'owner') throw new Error('Not allowed')
   return admin
+}
+const ownerCheck = async (_ctx: unknown, auth: unknown) => {
+  if ((auth as { token?: string })?.token !== 'owner') throw new Error('Only the owner')
+  return { name: 'Owner', email: 'owner@example.org' }
 }
 const staffCheck = async (_ctx: unknown, auth: unknown) => {
   const token = (auth as { token?: string })?.token
-  if (token !== 'admin' && token !== 'staff') throw new Error('Not allowed')
+  if (token !== 'admin' && token !== 'staff' && token !== 'owner') throw new Error('Not allowed')
   return { name: 'Staff' }
 }
 
 export const defined = app.defineModules({
   mailWorker: mail.worker(),
-  mailAdmin: mail.adminApi({ requireAdmin: check, requireStaff: staffCheck }),
+  mailAdmin: mail.adminApi({ requireAdmin: check, requireStaff: staffCheck, requireConfidential: ownerCheck }),
   app: {
     settled: app.internalMutation({ args: settledArgs, handler: async (ctx, args) => void (await ctx.db.insert('outcomes', args)) }),
     stillWanted: app.internalQuery({
@@ -118,6 +142,27 @@ export const defined = app.defineModules({
           onSettled: { fn: defined.internal.app.settled, context: { app: 'app1' } },
           guard: a.guardKey ? { fn: defined.internal.app.stillWanted, context: a.guardKey } : undefined,
         }),
+    }),
+    /** Queues a sign-in email with the kind's wording, saved or built-in. */
+    signIn: app.mutation({
+      args: { to: v.string(), code: v.string(), chain: v.optional(v.string()) },
+      handler: async (ctx, { to, code, chain }): Promise<string> => {
+        const letter = renderText(config.kinds['accounts.signIn'].text!, await mail.text(ctx, 'accounts.signIn'), { name: 'Ana', code, sign_in_link: `https://app.example.org/login?signin=${code}` })
+        return await mail.enqueue(ctx, {
+          kind: 'accounts.signIn',
+          to,
+          subject: letter.subject,
+          html: letter.html,
+          text: letter.text,
+          ref: { type: 'account', id: 'a1' },
+          chain,
+          onSettled: { fn: defined.internal.app.settled, context: { account: 'a1' } },
+        })
+      },
+    }),
+    signInNow: app.action({
+      args: { to: v.string(), code: v.string() },
+      handler: async (ctx, { to, code }): Promise<{ id: string; ok: boolean }> => await mail.sendNow(ctx, { kind: 'accounts.signIn', to, subject: `Your code: ${code}`, text: code }),
     }),
     /** Queues a blast the way an app's page-at-a-time mutation would. */
     blast: app.mutation({
@@ -161,6 +206,7 @@ export const defined = app.defineModules({
     cleanup: app.mutation({ args: {}, handler: async (ctx) => await mail.cleanup(ctx) }),
     digest: app.action({ args: {}, handler: async (ctx): Promise<{ sent: number } | null> => await mail.digest(ctx) }),
     statusFor: app.query({ args: {}, handler: async (ctx) => await mail.statusFor(ctx, { type: 'application', id: 'app1' }) }),
+    signInStatus: app.query({ args: {}, handler: async (ctx) => await mail.statusFor(ctx, { type: 'account', id: 'a1' }) }),
     cancel: app.mutation({ args: { chain: v.string() }, handler: async (ctx, { chain }) => await mail.cancelChain(ctx, chain) }),
   },
 })
@@ -168,3 +214,4 @@ Object.assign(worker, { drain: defined.internal.mailWorker.drain, revoke: define
 
 export const ADMIN = { token: 'admin' }
 export const STAFF = { token: 'staff' }
+export const OWNER = { token: 'owner' }

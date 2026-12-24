@@ -27,7 +27,8 @@ export function EmailsTab<C extends MailConfig>({ api, auth, config, extraRows =
                 <Row key={kind} title={spec.title} when={spec.when}>
                   {spec.email === false && <Badge>Text on a form</Badge>}
                   {text && <Badge strong={text.custom}>{text.custom ? 'Custom wording' : 'Built-in wording'}</Badge>}
-                  {spec.text && (
+                  {text?.locked && <Badge>Your account can’t change it</Badge>}
+                  {spec.text && !text?.locked && (
                     <Button variant="outline" onClick={() => onEdit(kind)}>
                       <Pencil /> Edit
                     </Button>

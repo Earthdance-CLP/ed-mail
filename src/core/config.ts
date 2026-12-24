@@ -3,6 +3,7 @@
 // and its placeholders. The app writes one with defineMailConfig in a pure module that both its
 // Convex functions and its browser code import, so the Admin page, the log's labels and the
 // server's checks all read the same list.
+import { secretProblem } from './secrets.js'
 import { type Letter, missingPlaceholders, placeholdersIn, unknownPlaceholders } from './template.js'
 
 export interface SenderSpec {
@@ -24,6 +25,12 @@ export interface PlaceholderSpec {
   label: string
   /** The value is HTML blocks (a list, a table) and replaces its whole paragraph. */
   block?: boolean
+  /**
+   * The value lets whoever reads it act as the recipient (a sign-in code or link), so wording may not
+   * send it to another address (secrets.ts): a 'code' stands on its own in the text, a 'link' there or
+   * as a link's whole address.
+   */
+  secret?: 'code' | 'link'
 }
 
 export interface TextSpec {
@@ -54,6 +61,13 @@ export interface KindSpec<S extends string = string> {
    * Resend builds it afresh. Default 'stored'.
    */
   resend?: 'rebuild' | 'stored'
+  /**
+   * The email lets whoever reads it act as its recipient (a sign-in code), so nobody reads it in the
+   * log: the log has this title in place of the subject, no body can be asked for or resent, and both
+   * are deleted once the email is sent or given up. Its wording has a check of its own
+   * (AdminApiOptions.requireConfidential).
+   */
+  confidential?: boolean
   /** Present when an admin may change the wording. */
   text?: TextSpec
 }
@@ -112,5 +126,5 @@ export function textProblem(kind: KindSpec, t: Letter): string | null {
   if (inSubject.length) return `${inSubject.map((k) => `{${k}}`).join(' and ')} can only go in the body, not the subject.`
   const missing = missingPlaceholders(t, spec.required ?? [])
   if (missing.length) return `It must include ${missing.map((k) => `{${k}}`).join(' and ')}.`
-  return null
+  return secretProblem(spec, t)
 }

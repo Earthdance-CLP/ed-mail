@@ -1,6 +1,7 @@
 // Keeping the log small (cleanup by the retention setting) and the daily report of failures.
 import { v } from 'convex/values'
 import { mutation, query } from './_generated/server.js'
+import { dropBody } from './batches.js'
 import { messageView, view } from './messages.js'
 import { readSettings } from './settings.js'
 import { utcDay } from '../core/quota.js'
@@ -32,11 +33,7 @@ export const cleanup = mutation({
     let deleted = 0
     for (const m of old) {
       if (m.status === 'queued' || m.status === 'sending') continue
-      const body = await ctx.db
-        .query('bodies')
-        .withIndex('by_message', (q) => q.eq('messageId', m._id))
-        .unique()
-      if (body) await ctx.db.delete(body._id)
+      await dropBody(ctx, m._id)
       await ctx.db.delete(m._id)
       deleted++
     }

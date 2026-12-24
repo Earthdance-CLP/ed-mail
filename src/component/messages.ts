@@ -10,7 +10,7 @@ const drainToSchedule = v.object({ leaseId: v.string(), at: v.number() })
 import { callback, fileInfo, listUnsubscribe, messageStatus, ref } from './schema.js'
 import { senderDoc } from './senders.js'
 import { countSend } from './quota.js'
-import { MAX_ENQUEUE_MANY, addCounts, batchDoc, patchMessage, supersede } from './batches.js'
+import { MAX_ENQUEUE_MANY, addCounts, batchDoc, hidden, patchMessage, supersede } from './batches.js'
 
 export const messageView = v.object({
   id: v.id('messages'),
@@ -80,6 +80,8 @@ const newMessage = {
   subject: v.string(),
   html: v.string(),
   text: v.string(),
+  /** The kind is confidential: the log gets `title` as the subject. `keep`: schema.ts. */
+  confidential: v.optional(v.object({ title: v.string(), keep: v.boolean() })),
   ref: v.optional(ref),
   scope: v.optional(v.string()),
   chain: v.optional(v.string()),
@@ -95,9 +97,13 @@ export const notConnected = (title: string) => `No Google account is connected f
 
 const toTextOf = (m: { to: string[]; cc?: string[] }) => [...m.to, ...(m.cc ?? [])].join(' ').toLowerCase()
 
-async function insert(ctx: MutationCtx, fields: Omit<Doc<'messages'>, '_id' | '_creationTime' | 'toText'>, body: { html: string; text: string }) {
-  const id = await ctx.db.insert('messages', { ...fields, toText: toTextOf(fields) })
-  await ctx.db.insert('bodies', { messageId: id, ...body })
+type NewRow = Omit<Doc<'messages'>, '_id' | '_creationTime' | 'toText' | 'confidential'> & { confidential?: { title: string; keep: boolean } }
+
+/** Writes a message and its body: a confidential one's subject goes with the body, and one that failed at once keeps neither. */
+async function insert(ctx: MutationCtx, { confidential, ...fields }: NewRow, body: { html: string; text: string }) {
+  const own = confidential ? { subject: confidential.title, confidential: { keep: confidential.keep } } : {}
+  const id = await ctx.db.insert('messages', { ...fields, ...own, toText: toTextOf(fields) })
+  if (fields.status !== 'failed' || !hidden(own)) await ctx.db.insert('bodies', { messageId: id, ...(confidential ? { subject: fields.subject } : {}), ...body })
   return id
 }
 
@@ -215,9 +221,11 @@ export const finish = mutation({
   returns: v.null(),
   handler: async (ctx, { id, error, warning, now }) => {
     const m = await ctx.db.get(id)
-    if (m && !error) await countSend(ctx, m.senderKey, now)
-    await ctx.db.patch(
-      id,
+    if (!m) return null
+    if (!error) await countSend(ctx, m.senderKey, now)
+    await patchMessage(
+      ctx,
+      m,
       error ? { status: 'failed', error: error.slice(0, 1000), settledAt: now } : { status: 'sent', error: undefined, warning: warning?.slice(0, 1000), sentAt: now, settledAt: now },
     )
     return null
@@ -233,13 +241,14 @@ export const get = query({
   },
 })
 
-/** One message with its body. Apps expose this to admins only. */
+/** One message with its body (empty for a confidential one). Apps expose this to admins only. */
 export const getWithBody = query({
   args: { id: v.id('messages') },
   returns: v.union(v.null(), v.object({ message: messageView, html: v.string(), text: v.string() })),
   handler: async (ctx, { id }) => {
     const m = await ctx.db.get(id)
     if (!m) return null
+    if (hidden(m)) return { message: view(m), html: '', text: '' }
     const body = await ctx.db
       .query('bodies')
       .withIndex('by_message', (q) => q.eq('messageId', id))
@@ -341,16 +350,20 @@ async function requeue(ctx: MutationCtx, m: Doc<'messages'>, now: number) {
   await patchMessage(ctx, m, { status: 'queued', attempts: 0, nextAttemptAt: now, error: undefined, settledAt: undefined, reportedAt: undefined })
 }
 
-/** Queues again every email from this sender that failed since `since`. Returns how many, and a drain lease to schedule. */
+/**
+ * Queues again every email from this sender that failed since `since`. Returns how many, and a drain
+ * lease to schedule. Confidential ones are left out: their content is gone, and a code asked for that
+ * long ago is no use. `exceptKinds` names them too, for rows from before the kind was confidential.
+ */
 export const retryFailed = mutation({
-  args: { senderKey: v.string(), since: v.number(), now: v.number() },
+  args: { senderKey: v.string(), since: v.number(), exceptKinds: v.optional(v.array(v.string())), now: v.number() },
   returns: v.object({ count: v.number(), drain: v.union(drainToSchedule, v.null()) }),
-  handler: async (ctx, { senderKey, since, now }) => {
+  handler: async (ctx, { senderKey, since, exceptKinds = [], now }) => {
     if (!(await senderDoc(ctx, senderKey))) throw new ConvexError('Connect a Google account for this line first.')
     const failed = await ctx.db
       .query('messages')
       .withIndex('by_status', (q) => q.eq('status', 'failed').gte('_creationTime', since))
-      .filter((q) => q.eq(q.field('senderKey'), senderKey))
+      .filter((q) => q.and(q.eq(q.field('senderKey'), senderKey), q.eq(q.field('confidential'), undefined), ...exceptKinds.map((k) => q.neq(q.field('kind'), k))))
       .take(500)
     // Emails sent with file bytes can't be sent again: the bytes weren't kept. A batch email that was
     // resent is left alone: its copy is the one that counts (and may have gone out).
@@ -367,6 +380,7 @@ export const resend = mutation({
   handler: async (ctx, { id, by, senderTitle, now }) => {
     const m = await ctx.db.get(id)
     if (!m) throw new ConvexError('That email is no longer in the log.')
+    if (m.confidential) throw new ConvexError('This email is confidential: its content isn’t kept, so it can’t be sent again from here.')
     if (m.files?.length) throw new ConvexError('This email had files attached that weren’t kept, so it can’t be sent again from here.')
     if (m.status === 'queued' || m.status === 'sending') throw new ConvexError('This email is still being sent.')
     if (m.superseded) throw new ConvexError('This email was sent again already; resend the newer copy instead.')
